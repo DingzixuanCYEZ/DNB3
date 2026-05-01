@@ -155,6 +155,64 @@ interface ScoreDetail {
   correctRejections: number;
 }
 
+type MonsterType = 'normal' | 'elite' | 'boss' | 'mind' | 'phantom' | 'speed' | 'guardian';
+type BattleOutcome = 'decisive' | 'victory' | 'narrow' | 'retreat' | 'deranged';
+
+interface MonsterTemplate {
+  id: string;
+  area: string;
+  name: string;
+  title: string;
+  realm: number;
+  stage: number;
+  hp: number;
+  attack: number;
+  speed: number;
+  monsterType: MonsterType;
+  recommendedN: number;
+  recommendedInterval: number;
+  trialCount: number;
+  description: string;
+  rewards: {
+    xpMultiplier: number;
+    dropRateBonus: number;
+  };
+}
+
+interface MonsterSnapshot {
+  id: string;
+  area: string;
+  name: string;
+  title: string;
+  realm: number;
+  stage: number;
+  hp: number;
+  attack: number;
+  monsterType: MonsterType;
+}
+
+interface BattleReport {
+  outcome: BattleOutcome;
+  outcomeLabel: string;
+  grade: string;
+  victory: boolean;
+  playerDamage: number;
+  monsterDamage: number;
+  monsterHp: number;
+  playerHp: number;
+  hitCount: number;
+  missCount: number;
+  falseAlarmCount: number;
+  stableCount: number;
+  rewardText: string[];
+  logs: string[];
+}
+
+interface GachaDrawResult {
+  pill: Pill | null;
+  msg: string;
+}
+
 interface GameResult {
   id: string;
   timestamp: number;
@@ -180,6 +238,8 @@ interface GameResult {
   afterStage?: number; // Snapshot after game
   mode?: string; // 【新增】记录该局属于哪个模式
   pacingMode?: PacingMode;
+  monster?: MonsterSnapshot;
+  battle?: BattleReport;
   
   // 丹药记录
   pillUsed?: Pill;
@@ -1292,7 +1352,6 @@ const formatProgressChange = (sR?: number, sS?: number, sXP?: number, eR?: numbe
     if (sR === undefined || sS === undefined) return '记录缺失';
     const sName = getFullStageName(sR, sS, modeKey);
     const eName = getFullStageName(eR ?? sR, eS ?? sS, modeKey);
-    // ... 后面逻辑不变 ...
     const sProg = getProgressStr(sR, sS, sXP, displayMode);
     const eProg = getProgressStr(eR ?? sR, eS ?? sS, eXP, displayMode);
 
@@ -1303,6 +1362,152 @@ const formatProgressChange = (sR?: number, sS?: number, sXP?: number, eR?: numbe
         return `${sName} ${sProg} -> ${eName} ${eProg}`;
     }
 };
+
+// --- Monster Battle System ---
+const MONSTER_CATALOG: MonsterTemplate[] = [
+  {
+    id: 'forest-wolf', area: '后山妖林', name: '青眼妖狼', title: '初入山林的低阶妖兽',
+    realm: 1, stage: 0, hp: 95, attack: 7, speed: 3.0, monsterType: 'normal',
+    recommendedN: 2, recommendedInterval: 3.0, trialCount: 24,
+    description: '速度不快，但会用连续扑击扰乱修士心神，适合日常热身。',
+    rewards: { xpMultiplier: 1.0, dropRateBonus: 0.00 }
+  },
+  {
+    id: 'red-fox', area: '后山妖林', name: '赤尾狐妖', title: '善用虚招的林间妖魅',
+    realm: 1, stage: 2, hp: 125, attack: 9, speed: 2.8, monsterType: 'mind',
+    recommendedN: 2, recommendedInterval: 2.8, trialCount: 28,
+    description: '赤尾狐妖会诱使你妄动，误按越多，战斗评价越低。',
+    rewards: { xpMultiplier: 1.08, dropRateBonus: 0.02 }
+  },
+  {
+    id: 'black-wolf-king', area: '后山妖林', name: '黑风狼王', title: '后山妖林首领',
+    realm: 1, stage: 5, hp: 190, attack: 13, speed: 2.6, monsterType: 'boss',
+    recommendedN: 3, recommendedInterval: 2.6, trialCount: 32,
+    description: '狼王攻势凶狠，是初入修行后第一次真正的 Boss 战。',
+    rewards: { xpMultiplier: 1.22, dropRateBonus: 0.06 }
+  },
+  {
+    id: 'outer-puppet', area: '外门试炼', name: '机关剑傀', title: '宗门外门考核傀儡',
+    realm: 2, stage: 0, hp: 210, attack: 15, speed: 2.6, monsterType: 'guardian',
+    recommendedN: 3, recommendedInterval: 2.6, trialCount: 32,
+    description: '剑傀招式规整，适合训练稳定性和低误报。',
+    rewards: { xpMultiplier: 1.18, dropRateBonus: 0.04 }
+  },
+  {
+    id: 'mist-phantom', area: '外门试炼', name: '迷雾幻妖', title: '扰乱记忆距离的幻境妖物',
+    realm: 2, stage: 3, hp: 240, attack: 16, speed: 2.7, monsterType: 'phantom',
+    recommendedN: 3, recommendedInterval: 2.7, trialCount: 36,
+    description: '幻妖对应 Variable N 挑战，会不断改变记忆距离。',
+    rewards: { xpMultiplier: 1.25, dropRateBonus: 0.06 }
+  },
+  {
+    id: 'wind-shadow', area: '外门试炼', name: '迅影兽', title: '来去如风的速度型妖兽',
+    realm: 2, stage: 5, hp: 260, attack: 18, speed: 2.3, monsterType: 'speed',
+    recommendedN: 3, recommendedInterval: 2.3, trialCount: 34,
+    description: '迅影兽压迫反应速度，适合短间隔训练。',
+    rewards: { xpMultiplier: 1.3, dropRateBonus: 0.07 }
+  },
+  {
+    id: 'ancient-tree', area: '筑基秘境', name: '古树妖王', title: '秘境深处的木灵 Boss',
+    realm: 3, stage: 3, hp: 360, attack: 24, speed: 2.4, monsterType: 'boss',
+    recommendedN: 4, recommendedInterval: 2.4, trialCount: 40,
+    description: '古树妖王血厚且节奏稳定，检验你是否真正适应更高 N。',
+    rewards: { xpMultiplier: 1.45, dropRateBonus: 0.10 }
+  },
+  {
+    id: 'tribulation-mirror', area: '心魔天劫', name: '心魔镜像', title: '突破大境界时显化的自我倒影',
+    realm: 4, stage: 6, hp: 460, attack: 30, speed: 2.5, monsterType: 'boss',
+    recommendedN: 4, recommendedInterval: 2.5, trialCount: 44,
+    description: '心魔镜像不靠速度取胜，而是放大你的漏按与误按。',
+    rewards: { xpMultiplier: 1.6, dropRateBonus: 0.12 }
+  }
+];
+
+function getMonsterById(id?: string | null): MonsterTemplate | undefined {
+  return MONSTER_CATALOG.find(m => m.id === id);
+}
+
+function getRecommendedMonster(realm: number, stage: number): MonsterTemplate {
+  if (stage >= 6) return getMonsterById('tribulation-mirror') || MONSTER_CATALOG[0];
+  if ([1, 3, 5].includes(stage)) {
+    return MONSTER_CATALOG.find(m => m.monsterType === 'boss' && m.realm <= Math.max(1, realm + 1)) || MONSTER_CATALOG[0];
+  }
+  const targetN = Math.max(2, Math.min(4, realm + Math.floor(stage / 4)));
+  return MONSTER_CATALOG.find(m => m.recommendedN === targetN && m.monsterType !== 'boss') || MONSTER_CATALOG[0];
+}
+
+function toMonsterSnapshot(monster: MonsterTemplate): MonsterSnapshot {
+  return {
+    id: monster.id,
+    area: monster.area,
+    name: monster.name,
+    title: monster.title,
+    realm: monster.realm,
+    stage: monster.stage,
+    hp: monster.hp,
+    attack: monster.attack,
+    monsterType: monster.monsterType
+  };
+}
+
+function getMonsterTypeLabel(type: MonsterType): string {
+  const labels: Record<MonsterType, string> = {
+    normal: '普通妖兽', elite: '精英妖兽', boss: '首领', mind: '心魔',
+    phantom: '幻境', speed: '迅影', guardian: '守关傀儡'
+  };
+  return labels[type] || '妖兽';
+}
+
+function getBattleGrade(acc: number, falseAlarms: number, misses: number, victory: boolean): string {
+  if (!victory) return acc >= 55 ? '丁上' : '丁下';
+  if (acc >= 96 && falseAlarms === 0 && misses <= 1) return '甲上';
+  if (acc >= 90 && falseAlarms <= 2) return '甲';
+  if (acc >= 82 && falseAlarms <= 4) return '乙上';
+  if (acc >= 75) return '乙';
+  if (acc >= 65) return '丙上';
+  return '丙';
+}
+
+function buildBattleReport(monster: MonsterTemplate, visual: ScoreDetail, audio: ScoreDetail, accuracy: number, difficulty: number): BattleReport {
+  const hitCount = visual.hits + audio.hits;
+  const missCount = visual.misses + audio.misses;
+  const falseAlarmCount = visual.falseAlarms + audio.falseAlarms;
+  const stableCount = visual.correctRejections + audio.correctRejections;
+  const difficultyRatio = Math.max(0.75, difficulty / Math.max(1, monster.recommendedN));
+  const stabilityBonus = Math.min(40, stableCount * 0.18);
+  const playerDamage = Math.max(0, Math.round(
+    hitCount * 13 * difficultyRatio + accuracy * 1.15 + stabilityBonus - missCount * 5 - falseAlarmCount * 8
+  ));
+  const monsterDamage = Math.max(0, Math.round(
+    missCount * monster.attack + falseAlarmCount * monster.attack * 0.75 + Math.max(0, 80 - accuracy) * 0.9
+  ));
+  const playerHp = 100;
+  const victory = playerDamage >= monster.hp || accuracy >= 75;
+  let outcome: BattleOutcome = 'victory';
+  let outcomeLabel = '胜利';
+  if (victory && accuracy >= 92 && playerDamage >= monster.hp * 1.2) {
+    outcome = 'decisive'; outcomeLabel = '大胜';
+  } else if (victory && accuracy < 75) {
+    outcome = 'narrow'; outcomeLabel = '惨胜';
+  } else if (!victory && falseAlarmCount >= Math.max(5, hitCount)) {
+    outcome = 'deranged'; outcomeLabel = '心神失守';
+  } else if (!victory) {
+    outcome = 'retreat'; outcomeLabel = '败退';
+  }
+  const grade = getBattleGrade(accuracy, falseAlarmCount, missCount, victory);
+  const rewardText = victory
+    ? [`战斗评价 ${grade}`, `${monster.rewards.xpMultiplier.toFixed(2)}x 副本奖励系数`, `掉落机缘 +${Math.round(monster.rewards.dropRateBonus * 100)}%`]
+    : [`战斗评价 ${grade}`, '保留基础修炼收益', '首领掉落未触发'];
+  const logs: string[] = [];
+  logs.push(`你踏入【${monster.area}】，遭遇了${monster.title}「${monster.name}」。`);
+  if (visual.hits > 0) logs.push(`你${visual.hits}次看破身形轨迹，剑势顺着破绽斩入。`);
+  if (audio.hits > 0) logs.push(`你${audio.hits}次凭神识捕捉声息变化，提前封住来路。`);
+  if (falseAlarmCount > 0) logs.push(`你有${falseAlarmCount}次妄动气机，被${monster.name}抓住破绽反扑。`);
+  if (missCount > 0) logs.push(`你有${missCount}次未能及时反应，被妖力震退。`);
+  if (stableCount > 0) logs.push(`其余回合你稳守灵台，没有被虚招骗动。`);
+  logs.push(victory ? `最终你压过${monster.name}的攻势，完成斩妖。` : `最终${monster.name}仍有余力，你选择暂退调息。`);
+  return { outcome, outcomeLabel, grade, victory, playerDamage, monsterDamage, monsterHp: monster.hp, playerHp, hitCount, missCount, falseAlarmCount, stableCount, rewardText, logs };
+}
 
 // --- Components ---
 
@@ -1380,10 +1585,15 @@ const HistoryDayGroup: React.FC<HistoryDayGroupProps> = ({
                                         耗时: {timeStr}s ({run.totalTrials}次) | 间隔: {intervalStr}s | {formatDateTime(run.timestamp)}
                                         </span>
                                     </div>
-                                  <div style={{fontSize: '0.8rem', color: '#475569', marginBottom: 8, display: 'flex', alignItems: 'center'}}>
+                                    <div style={{fontSize: '0.8rem', color: '#475569', marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap'}}>
                                         <span style={{background: '#e0f2fe', color: '#0369a1', padding: '2px 6px', borderRadius: 4, fontSize: '0.75rem', fontWeight: 600}}>
                                             {formatProgressChange(run.realmLevel, run.stage, run.beforeXP, run.afterRealmLevel ?? run.realmLevel, run.afterStage ?? run.stage, run.afterXP, 'exact', run.mode as PlayMode)}
                                         </span>
+                                        {run.battle && run.monster && (
+                                            <span style={{background: run.battle.victory ? '#dcfce7' : '#ffedd5', color: run.battle.victory ? '#166534' : '#9a3412', padding: '2px 6px', borderRadius: 4, fontSize: '0.75rem', fontWeight: 700}}>
+                                                {run.monster.name} · {run.battle.outcomeLabel} · {run.battle.grade}
+                                            </span>
+                                        )}
                                     </div>
                                     <div style={{marginBottom: 8}}>
                                         <StatsTable visual={run.visualScore} audio={run.audioScore} />
@@ -1560,7 +1770,8 @@ const Game = () => {
           n: DEFAULT_N, interval: DEFAULT_INTERVAL, useCenter: true, isVariable: false,
           variableWeights: [1], showFeedback: false, volume: 0.5, displayTime: DEFAULT_DISPLAY_TIME,
           roundMode: 'standard', customRoundCount: 20, pacingMode: 'standard',
-          showRealtimeInterval: false, showProgressBar: true, showRoundCounter: true, showInputConfirmation: true
+          showRealtimeInterval: false, showProgressBar: true, showRoundCounter: true, showInputConfirmation: true,
+          activeMonsterId: 'forest-wolf'
       }
   };
 
@@ -1642,6 +1853,9 @@ const Game = () => {
   const setSavedWeightsMap = (val: any) => updateModeData('savedWeightsMap', val);
 
   const { n, interval, useCenter, isVariable, variableWeights, showFeedback, volume, displayTime, roundMode, customRoundCount, pacingMode, showRealtimeInterval, showProgressBar, showRoundCounter, showInputConfirmation } = currentMode.settings;
+  const recommendedMonster = getRecommendedMonster(cultivation.realmLevel, cultivation.stage);
+  const activeMonsterId = currentMode.settings.activeMonsterId || recommendedMonster.id;
+  const selectedMonster = getMonsterById(activeMonsterId) || recommendedMonster;
   // ... 上面是 const { n, interval ... } = currentMode.settings;
 
   // 【修复开始】补回这些丢失的衍生变量
@@ -1668,6 +1882,20 @@ const Game = () => {
   const setShowProgressBar = (val: any) => updateSetting('showProgressBar', val);
   const setShowRoundCounter = (val: any) => updateSetting('showRoundCounter', val);
   const setShowInputConfirmation = (val: any) => updateSetting('showInputConfirmation', val);
+  const setActiveMonsterId = (val: any) => updateSetting('activeMonsterId', val);
+  const applyMonsterPreset = (monster: MonsterTemplate) => {
+      setActiveMonsterId(monster.id);
+      setN(monster.recommendedN);
+      setInterval(monster.recommendedInterval);
+      setRoundMode('custom');
+      setCustomRoundCount(monster.trialCount);
+      if (monster.monsterType === 'phantom') {
+          setIsVariable(true);
+          setVariableWeights(new Array(monster.recommendedN).fill(10));
+      } else if (isVariable && monster.monsterType !== 'phantom') {
+          setIsVariable(false);
+      }
+  };
 
   const gachaState = masterData.gachaState;
   const setGachaState = (val: any) => setMasterData(prev => ({
@@ -1691,7 +1919,7 @@ const Game = () => {
   const [showInventory, setShowInventory] = useState(false);
   const[inventoryFilter, setInventoryFilter] = useState<PillType | 'all'>('all');
   const[showGacha, setShowGacha] = useState(false);
-  const [lastGachaResult, setLastGachaResult] = useState<Pill | null>(null);
+  const [lastGachaResult, setLastGachaResult] = useState<GachaDrawResult | null>(null);
 
   const[gachaTargetRealm, setGachaTargetRealm] = useState(1);
   const [gachaTargetSub, setGachaTargetSub] = useState(0);
@@ -1738,17 +1966,19 @@ const Game = () => {
   const prevTrialInputsRef = useRef({ audio: false, visual: false });
   const currentTrialStartTimeRef = useRef<number>(0);
   const sequenceRef = useRef<GameStep[]>([]); 
+  const currentRunMonsterRef = useRef<MonsterTemplate | null>(null);
+  const advancingRef = useRef(false);
 
   // 这是一个包含所有关键状态的 Ref，确保 saveResults 能读到最新数据
   const latestStateRef = useRef({
-      n, interval, isVariable, variableWeights, pacingMode, 
+      n, interval, isVariable, variableWeights, pacingMode, activeMonsterId,
       cultivation, inventory, gachaState, milestones, history, selectedPillId
   });
 
   // 使用 Effect 实时更新 latestStateRef
   useEffect(() => {
       latestStateRef.current = {
-          n, interval, isVariable, variableWeights, pacingMode, 
+          n, interval, isVariable, variableWeights, pacingMode, activeMonsterId,
           cultivation, inventory, gachaState, milestones, history, selectedPillId
       };
   });
@@ -1803,8 +2033,15 @@ const Game = () => {
                       modes: updatedModes,
                       // 全局真火进度取两者的最大值，确保不回退
                       gachaState: {
-                          accumulatedTime: Math.max(prev.gachaState.accumulatedTime, data.gachaState?.accumulatedTime || 0),
-                          availableDraws: Math.max(prev.gachaState.availableDraws, data.gachaState?.availableDraws || 0)
+                          accumulatedTime: Math.max(prev.gachaState.accumulatedTime || 0, data.gachaState?.accumulatedTime || 0),
+                          fires: data.gachaState?.fires || {
+                              spirit: Math.max(prev.gachaState?.fires?.spirit || 0, data.gachaState?.availableDraws || 0),
+                              focus: prev.gachaState?.fires?.focus || 0,
+                              foundation: prev.gachaState?.fires?.foundation || 0,
+                              preservation: prev.gachaState?.fires?.preservation || 0,
+                              heavenly: prev.gachaState?.fires?.heavenly || 0
+                          },
+                          selectedFireTypes: data.gachaState?.selectedFireTypes || prev.gachaState?.selectedFireTypes || ['spirit', 'focus', 'foundation', 'preservation', 'heavenly']
                       }
                   };
               });
@@ -1898,8 +2135,8 @@ const Game = () => {
 
   const startGame = async() => {
     if (isPlaying) return;
-    
-    startTimeRef.current = Date.now();
+    currentRunMonsterRef.current = selectedMonster;
+    startTimeRef.current = 0;
 
     if (audioContextRef.current) {
       const ctx = audioContextRef.current;
@@ -1939,8 +2176,11 @@ const Game = () => {
       visual: { hits: 0, misses: 0, falseAlarms: 0, correctRejections: 0 }
     };
 
-    // Delay start by 2000ms
-    timerRef.current = window.setTimeout(() => nextTrial(0, newSeq), 2000);
+    // Delay start by 2000ms，真正开局时再计时，避免把倒计时算进训练耗时
+    timerRef.current = window.setTimeout(() => {
+      startTimeRef.current = Date.now();
+      nextTrial(0, newSeq);
+    }, 2000);
   };
 
   const stopGame = () => {
@@ -1983,6 +2223,8 @@ const Game = () => {
     
     // 从 Ref 读取最新的配置，防止闭包读取旧的 N 值
     const { n, interval, isVariable, pacingMode } = latestStateRef.current;
+    const runMonster = currentRunMonsterRef.current || selectedMonster;
+    const battle = runMonster ? buildBattleReport(runMonster, scoreRef.current.visual, scoreRef.current.audio, totalAccVal, difficulty) : undefined;
     const result: GameResult = {
       id: Date.now().toString(),
       timestamp: Date.now(),
@@ -2006,11 +2248,10 @@ const Game = () => {
       afterStage: nextCultivation.stage,
       mode: activeMode, // 【新增】标记这条记录属于哪个模式
       pacingMode,
-      afterRealmLevel: nextCultivation.realmLevel,
-      afterStage: nextCultivation.stage,
+      monster: runMonster ? toMonsterSnapshot(runMonster) : undefined,
+      battle,
       beforeXP: prevCultivation?.currentXP ?? cultivation.currentXP, // 【新增】保存期初经验
       afterXP: nextCultivation.currentXP, // 【新增】保存期末经验
-      pacingMode,
       pillUsed: usedPill,
       pillEffectLog,
       pillAcquired: acquiredPills,
@@ -2028,8 +2269,9 @@ const saveResults = (overrideTrials?: number) => {
     // 如果传入了精确的次数就用传入的，否则用当前索引兜底
     const finalTrials = overrideTrials !== undefined ? overrideTrials : Math.max(0, currentIndexRef.current);
     if (finalTrials === 0) return;
-// 耗时严格按照：设置的时间间隔 * 实际进行的轮数
-    const sessionTime = finalTrials * interval;
+// 耗时优先使用真实时间，兼容动态/手动节奏；兜底才按设置间隔估算
+    const elapsed = startTimeRef.current ? (Date.now() - startTimeRef.current) / 1000 : 0;
+    const sessionTime = elapsed > 0 ? elapsed : finalTrials * interval;
     const vScore = scoreRef.current.visual;
     const aScore = scoreRef.current.audio;
     const totalHits = vScore.hits + aScore.hits;
@@ -2566,6 +2808,13 @@ const saveResults = (overrideTrials?: number) => {
     nextTrial(idx + 1, seq, nextIntervalVal);
   };
 
+  const safeAdvanceSelfPaced = () => {
+    if (advancingRef.current || !isPlaying || pacingMode !== 'self-paced') return;
+    advancingRef.current = true;
+    finishTrialAndNext(currentIndexRef.current, sequenceRef.current);
+    window.setTimeout(() => { advancingRef.current = false; }, 80);
+  };
+
   useEffect(() => {
     if (currentIndex >= 0 && isPlaying) {
       // Flash duration for visual stimulus
@@ -2671,7 +2920,7 @@ const saveResults = (overrideTrials?: number) => {
       if (pacingMode === 'self-paced' && isPlaying && e.code === 'Space') {
           e.preventDefault();
           // Advance manually
-          finishTrialAndNext(currentIndex, sequence);
+          safeAdvanceSelfPaced();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -2888,7 +3137,42 @@ const saveResults = (overrideTrials?: number) => {
           )}
           </div>
 
+          {result.battle && result.monster && (
+            <div style={{background: result.battle.victory ? '#f0fdf4' : '#fff7ed', border: `1px solid ${result.battle.victory ? '#bbf7d0' : '#fed7aa'}`, borderRadius: 14, padding: 14, marginBottom: 16}}>
+              <div style={{display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start', marginBottom: 10}}>
+                <div>
+                  <div style={{fontSize: '0.78rem', color: '#64748b', fontWeight: 700, marginBottom: 4}}>{result.monster.area} · {getMonsterTypeLabel(result.monster.monsterType)}</div>
+                  <div style={{fontWeight: 900, fontSize: '1.15rem', color: '#0f172a'}}>遭遇：{result.monster.name}</div>
+                  <div style={{fontSize: '0.82rem', color: '#475569', marginTop: 2}}>{result.monster.title}</div>
+                </div>
+                <div style={{textAlign: 'right'}}>
+                  <div style={{fontSize: '1.15rem', fontWeight: 900, color: result.battle.victory ? '#16a34a' : '#ea580c'}}>{result.battle.outcomeLabel}</div>
+                  <div style={{fontSize: '0.8rem', color: '#64748b'}}>评价：{result.battle.grade}</div>
+                </div>
+              </div>
+              <div style={{display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 10}}>
+                <div style={{background: '#fff', border: '1px solid #e2e8f0', borderRadius: 10, padding: 10}}>
+                  <div style={{fontSize: '0.75rem', color: '#64748b'}}>造成伤害</div>
+                  <div style={{fontWeight: 800, color: '#dc2626'}}>{result.battle.playerDamage} / {result.battle.monsterHp}</div>
+                </div>
+                <div style={{background: '#fff', border: '1px solid #e2e8f0', borderRadius: 10, padding: 10}}>
+                  <div style={{fontSize: '0.75rem', color: '#64748b'}}>承受伤害</div>
+                  <div style={{fontWeight: 800, color: '#2563eb'}}>{result.battle.monsterDamage} / {result.battle.playerHp}</div>
+                </div>
+              </div>
+              <div style={{fontSize: '0.82rem', color: '#334155', lineHeight: 1.55, display: 'flex', flexDirection: 'column', gap: 3}}>
+                {result.battle.logs.slice(0, 5).map((log, i) => <div key={i}>• {log}</div>)}
+              </div>
+              <div style={{display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10}}>
+                {result.battle.rewardText.map((r, i) => (
+                  <span key={i} style={{fontSize: '0.72rem', fontWeight: 800, color: '#0369a1', background: '#e0f2fe', border: '1px solid #bae6fd', borderRadius: 999, padding: '3px 8px'}}>{r}</span>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="summary-grid">
+
             <div className="summary-item">
                <StatsTable visual={result.visualScore} audio={result.audioScore} />
             </div>
@@ -3237,6 +3521,23 @@ const saveResults = (overrideTrials?: number) => {
       });
       return list.reverse(); 
   }, [filteredHistory, searchN]);
+  const dailyQuestStats = useMemo(() => {
+      const today = new Date().toLocaleDateString('zh-CN');
+      const todayRuns = history.filter(r => new Date(r.timestamp).toLocaleDateString('zh-CN') === today);
+      const battleRuns = todayRuns.filter(r => r.battle);
+      const wins = battleRuns.filter(r => r.battle?.victory).length;
+      const cleanRuns = todayRuns.filter(r => (r.visualScore.falseAlarms + r.audioScore.falseAlarms) <= 3 && r.totalTrials > 0).length;
+      const bossWins = battleRuns.filter(r => r.battle?.victory && r.monster?.monsterType === 'boss').length;
+      return { total: todayRuns.length, battle: battleRuns.length, wins, cleanRuns, bossWins };
+  }, [history]);
+
+  const dailyQuests = [
+      { label: '完成 3 场遭遇战', current: dailyQuestStats.battle, target: 3 },
+      { label: '击败 2 只妖兽', current: dailyQuestStats.wins, target: 2 },
+      { label: '完成 1 局误报≤3', current: dailyQuestStats.cleanRuns, target: 1 },
+      { label: '击败 1 个首领', current: dailyQuestStats.bossWins, target: 1 }
+  ];
+
   const currencyName = MODE_CURRENCY[activeMode] || '经验';
   let progressPercent = 0;
   let progressText = '';
@@ -3387,8 +3688,100 @@ const saveResults = (overrideTrials?: number) => {
         </div>
       )}
 
+      {!isPlaying && (
+        <div style={{width: '100%', maxWidth: 600, alignSelf: 'center', marginBottom: 18}}>
+          <div style={{background: '#fff', border: '1px solid #e2e8f0', borderRadius: 16, padding: 16, boxShadow: '0 4px 6px -1px rgba(0,0,0,0.04)'}}>
+            <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, marginBottom: 12}}>
+              <div>
+                <h3 style={{margin: 0, fontSize: '1.05rem', display: 'flex', alignItems: 'center', gap: 8}}>
+                  <Shield size={20} color="#0ea5e9" /> 副本挑战
+                </h3>
+                <div style={{fontSize: '0.78rem', color: '#64748b', marginTop: 4}}>每局训练会被结算成一场遭遇战；训练指标保持原样，战斗报告提供小说化反馈。</div>
+              </div>
+              <button className="btn btn-secondary" style={{fontSize: '0.78rem', padding: '6px 8px', whiteSpace: 'nowrap'}} onClick={() => applyMonsterPreset(recommendedMonster)}>
+                推荐挑战
+              </button>
+            </div>
+
+            <div style={{display: 'grid', gridTemplateColumns: '1fr', gap: 10}}>
+              <div style={{border: '1px solid #bae6fd', background: 'linear-gradient(135deg, #f0f9ff, #ffffff)', borderRadius: 14, padding: 12}}>
+                <div style={{display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'flex-start'}}>
+                  <div>
+                    <div style={{display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4}}>
+                      <span style={{fontSize: '0.72rem', color: '#0369a1', background: '#e0f2fe', padding: '2px 6px', borderRadius: 999, fontWeight: 800}}>{selectedMonster.area}</span>
+                      <span style={{fontSize: '0.72rem', color: '#7c3aed', background: '#f5f3ff', padding: '2px 6px', borderRadius: 999, fontWeight: 800}}>{getMonsterTypeLabel(selectedMonster.monsterType)}</span>
+                    </div>
+                    <div style={{fontSize: '1.1rem', fontWeight: 900, color: '#0f172a'}}>{selectedMonster.name}</div>
+                    <div style={{fontSize: '0.82rem', color: '#475569', marginTop: 2}}>{selectedMonster.title}</div>
+                  </div>
+                  <div style={{textAlign: 'right', fontSize: '0.78rem', color: '#64748b'}}>
+                    <div>HP <b style={{color:'#dc2626'}}>{selectedMonster.hp}</b></div>
+                    <div>攻势 <b>{selectedMonster.attack}</b></div>
+                  </div>
+                </div>
+                <div style={{fontSize: '0.82rem', color: '#334155', lineHeight: 1.5, marginTop: 8}}>{selectedMonster.description}</div>
+                <div style={{display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10}}>
+                  <span style={{fontSize: '0.72rem', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 999, padding: '3px 8px'}}>推荐 N={selectedMonster.recommendedN}</span>
+                  <span style={{fontSize: '0.72rem', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 999, padding: '3px 8px'}}>间隔 {selectedMonster.recommendedInterval}s</span>
+                  <span style={{fontSize: '0.72rem', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 999, padding: '3px 8px'}}>回合 {selectedMonster.trialCount}</span>
+                  <span style={{fontSize: '0.72rem', background: '#fff7ed', border: '1px solid #fed7aa', color: '#c2410c', borderRadius: 999, padding: '3px 8px'}}>奖励系数 {selectedMonster.rewards.xpMultiplier.toFixed(2)}x</span>
+                </div>
+                <div style={{display: 'flex', gap: 8, marginTop: 12}}>
+                  <button className="btn btn-primary" style={{flex: 1, justifyContent: 'center'}} onClick={() => applyMonsterPreset(selectedMonster)}>
+                    套用此怪配置
+                  </button>
+                  <button className="btn btn-secondary" style={{justifyContent: 'center'}} onClick={() => setActiveMonsterId(recommendedMonster.id)}>
+                    当前推荐
+                  </button>
+                </div>
+              </div>
+
+              <div style={{display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 8}}>
+                {MONSTER_CATALOG.map(monster => (
+                  <button
+                    key={monster.id}
+                    onClick={() => setActiveMonsterId(monster.id)}
+                    style={{
+                      textAlign: 'left', padding: 10, borderRadius: 12, cursor: 'pointer',
+                      border: selectedMonster.id === monster.id ? '2px solid #3b82f6' : '1px solid #e2e8f0',
+                      background: selectedMonster.id === monster.id ? '#eff6ff' : '#fff',
+                      boxShadow: selectedMonster.id === monster.id ? '0 0 0 2px rgba(59,130,246,0.12)' : 'none'
+                    }}
+                  >
+                    <div style={{fontWeight: 800, color: '#0f172a', fontSize: '0.82rem'}}>{monster.name}</div>
+                    <div style={{fontSize: '0.68rem', color: '#64748b', marginTop: 2}}>N{monster.recommendedN} · {getMonsterTypeLabel(monster.monsterType)}</div>
+                  </button>
+                ))}
+              </div>
+
+              <div style={{background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 12, padding: 10}}>
+                <div style={{fontSize: '0.82rem', fontWeight: 800, color: '#334155', marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6}}>
+                  <Star size={14} /> 今日悬赏
+                </div>
+                <div style={{display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8}}>
+                  {dailyQuests.map(q => {
+                    const pct = Math.min(100, (q.current / q.target) * 100);
+                    const done = q.current >= q.target;
+                    return (
+                      <div key={q.label} style={{background: done ? '#f0fdf4' : '#fff', border: `1px solid ${done ? '#bbf7d0' : '#e2e8f0'}`, borderRadius: 10, padding: 8}}>
+                        <div style={{fontSize: '0.76rem', color: done ? '#166534' : '#475569', fontWeight: 700}}>{q.label}</div>
+                        <div style={{height: 6, background: '#e2e8f0', borderRadius: 999, overflow: 'hidden', marginTop: 6}}>
+                          <div style={{height: '100%', width: `${pct}%`, background: done ? '#22c55e' : '#3b82f6'}} />
+                        </div>
+                        <div style={{fontSize: '0.7rem', color: '#64748b', textAlign: 'right', marginTop: 3}}>{Math.min(q.current, q.target)} / {q.target}</div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="game-area">
         {/* Pill Selection (Before Game) - Hidden during play */}
+
         {!isPlaying && (
             <>
                 <div className="pill-select-trigger" onClick={() => setShowInventory(true)} style={{width: 'min(92vmin, 500px)'}}>
@@ -3416,7 +3809,7 @@ const saveResults = (overrideTrials?: number) => {
         {isPlaying && (
             <div className="game-config-display">
                 <span style={{display: 'flex', alignItems: 'center', gap: 4}}>
-                    N={n} {isVariable ? `(Var ${calculateVariableDifficulty()})` : ''} 
+                    {selectedMonster?.name ? `战: ${selectedMonster.name} | ` : ''}N={n} {isVariable ? `(Var ${calculateVariableDifficulty()})` : ''} 
                     {pacingMode === 'self-paced' && <span style={{fontSize: '0.75rem', background: '#e0f2fe', color: '#0284c7', padding: '1px 4px', borderRadius: 4}}>手动</span>}
                 </span>
                 <span style={{display: 'flex', alignItems: 'center', gap: 4}}>
@@ -3515,7 +3908,7 @@ const saveResults = (overrideTrials?: number) => {
                     background: '#fff',
                     boxShadow: '0 4px 10px rgba(0,0,0,0.05)'
                  }}
-                 onClick={() => finishTrialAndNext(currentIndex, sequence)}
+                 onClick={safeAdvanceSelfPaced}
                >
                  <Hand size={20} /> 下一轮 (空格)
                </button>
